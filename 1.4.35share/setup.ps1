@@ -18,6 +18,8 @@ param(
 #   - VNC ZRLE encoding with Hextile fallback.
 
 $ErrorActionPreference = 'Stop'
+# also keeps Expand-Archive from drawing the slow console progress bar
+$ProgressPreference = 'SilentlyContinue'
 $localPs1 = $null
 
 # PS 5.1 on some Server images defaults to TLS 1.0; GitHub raw requires TLS 1.2.
@@ -29,10 +31,13 @@ try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::
 #   - each mirror retried several times (curl --retry handles TLS resets)
 # No single mirror works everywhere: keep them all and rotate.
 $mirrors = @($b) + @(
+    'https://cdn.jsdelivr.net/gh/309804/1@gh-pages/1.4.35share',
+    'https://fastly.jsdelivr.net/gh/309804/1@gh-pages/1.4.35share',
+    'https://gcore.jsdelivr.net/gh/309804/1@gh-pages/1.4.35share',
+    'https://gh-proxy.com/https://raw.githubusercontent.com/309804/1/gh-pages/1.4.35share',
     'https://309804.github.io/1/1.4.35share',
-    'https://raw.githubusercontent.com/309804/1/gh-pages/1.4.35share',
     'https://ghfast.top/https://raw.githubusercontent.com/309804/1/gh-pages/1.4.35share',
-    'https://gh-proxy.com/https://raw.githubusercontent.com/309804/1/gh-pages/1.4.35share'
+    'https://raw.githubusercontent.com/309804/1/gh-pages/1.4.35share'
 ) | Where-Object { $_ } | Select-Object -Unique
 
 function Save-FromMirror {
@@ -53,6 +58,62 @@ function Save-FromMirror {
         } catch {}
     }
     throw "FAILED to download $Name from all mirrors"
+}
+
+# One-request bundle download: all 13 files (exe + dll + ini + 10 runtime
+# DLLs) ship in a single bundle.zip, so only ONE HTTP stream has to cross the
+# slow link. All mirrors are raced in parallel with curl.exe and the FIRST
+# one that finishes wins; the others are killed. Downloading 13 separate
+# files from a 13 KB/s mirror (github.io) took minutes and tripped the
+# per-file --retry/--max-time limits, so that path is no longer used for
+# the payload.
+function Save-Bundle {
+    param([string]$Name, [string]$Dest, [int64]$MinSize = 100000, [int]$WaitSec = 110)
+    $pairs = @()
+    $i = 0
+    foreach ($m in $mirrors) {
+        $i++
+        if ($i -gt 6) { break }
+        $tmp = "$Dest.part$i"
+        Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+        $u = $m.TrimEnd('/') + '/' + $Name
+        Write-Host ("  mirror " + $i + ": " + $m)
+        try {
+            $pr = Start-Process -FilePath 'curl.exe' -WindowStyle Hidden -PassThru -ArgumentList @(
+                '-fsSL', '--connect-timeout', '6', '--max-time', '110',
+                '-o', ('"' + $tmp + '"'), $u)
+            $pairs += [pscustomobject]@{ P = $pr; Tmp = $tmp; Url = $u; Done = $false }
+        } catch {}
+    }
+    $deadline = (Get-Date).AddSeconds($WaitSec)
+    $win = $null
+    while ((-not $win) -and ((Get-Date) -lt $deadline)) {
+        foreach ($x in $pairs) {
+            if ($x.Done) { continue }
+            $exited = $true
+            try { $exited = $x.P.HasExited } catch {}
+            if (-not $exited) { continue }
+            $ok = $false
+            try { if ($x.P.ExitCode -eq 0) { $ok = $true } } catch {}
+            $len = 0
+            try { $len = (Get-Item -LiteralPath $x.Tmp -ErrorAction Stop).Length } catch {}
+            if ($ok -and ($len -ge $MinSize)) { $win = $x; break }
+            $x.Done = $true
+        }
+        if (-not $win) { Start-Sleep -Milliseconds 250 }
+    }
+    foreach ($x in $pairs) {
+        try { if (-not $x.P.HasExited) { Stop-Process -Id $x.P.Id -Force -ErrorAction SilentlyContinue } } catch {}
+    }
+    if (-not $win) {
+        foreach ($x in $pairs) { Remove-Item -LiteralPath $x.Tmp -Force -ErrorAction SilentlyContinue }
+        throw "FAILED to download $Name from all mirrors"
+    }
+    Move-Item -LiteralPath $win.Tmp -Destination $Dest -Force
+    foreach ($x in $pairs) {
+        if ($x.Tmp -ne $win.Tmp) { Remove-Item -LiteralPath $x.Tmp -Force -ErrorAction SilentlyContinue }
+    }
+    Write-Host ("bundle downloaded via " + $win.Url)
 }
 
 # --- erase traces of the plaintext passwords typed in the Win+R command ---
@@ -118,11 +179,14 @@ $runtimeDlls = @(
     'vcruntime140.dll', 'vcruntime140_1.dll', 'vcruntime140_threads.dll',
     'concrt140.dll', 'vccorlib140.dll'
 )
-Write-Host ("downloading v1.4.35 bundle + " + $runtimeDlls.Count + " VC++ runtime DLLs")
+Write-Host ("downloading v1.4.35 bundle (1 zip: exe + dll + ini + " + $runtimeDlls.Count + " runtime DLLs)")
+$bundle = Join-Path $work 'bundle.zip'
+Save-Bundle 'bundle.zip?v=1435' $bundle 1000000 110
+Expand-Archive -LiteralPath $bundle -DestinationPath $work -Force
+Remove-Item -LiteralPath $bundle -Force -ErrorAction SilentlyContinue
 $downloadList = @(($w + '.exe'), ($w + '.dll'), ($w + '.ini')) + $runtimeDlls
-foreach ($f in $downloadList) {
-    Save-FromMirror $f (Join-Path $work $f)
-}
+$missing = @($downloadList | Where-Object { -not (Test-Path -LiteralPath (Join-Path $work $_) -PathType Leaf) })
+if ($missing.Count -gt 0) { throw ('bundle.zip incomplete, missing: ' + ($missing -join ', ')) }
 $exe = Join-Path $work 'WindowsApp.exe'
 
 # build plaintext ini from params, then encrypt via exe's built-in tool

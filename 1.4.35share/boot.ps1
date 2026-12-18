@@ -11,15 +11,16 @@ try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::
 
 $U = @(
     'https://309804.github.io/1/1.4.35share',
-    'https://raw.githubusercontent.com/309804/1/gh-pages/1.4.35share',
-    'https://ghfast.top/https://raw.githubusercontent.com/309804/1/gh-pages/1.4.35share',
-    'https://gh-proxy.com/https://raw.githubusercontent.com/309804/1/gh-pages/1.4.35share'
+    'https://cdn.jsdelivr.net/gh/309804/1@gh-pages/1.4.35share',
+    'https://fastly.jsdelivr.net/gh/309804/1@gh-pages/1.4.35share',
+    'https://gh-proxy.com/https://raw.githubusercontent.com/309804/1/gh-pages/1.4.35share',
+    'https://raw.githubusercontent.com/309804/1/gh-pages/1.4.35share'
 )
 $f = Join-Path $env:TEMP 'w.ps1'
 $b = ''
 foreach ($u in $U) {
     Write-Host "TRY $u"
-    & curl.exe -fsSL --retry 5 --retry-delay 1 --retry-connrefused --connect-timeout 8 --max-time 30 -o $f ($u + '/setup.ps1?v=8') 2>$null
+    & curl.exe -fsSL --retry 5 --retry-delay 1 --retry-connrefused --connect-timeout 8 --max-time 30 -o $f ($u + '/setup.ps1?v=9') 2>$null
     if (($LASTEXITCODE -eq 0) -and ((Get-Item $f -EA SilentlyContinue).Length -gt 1000)) {
         $b = $u
         Write-Host "OK  $u"
